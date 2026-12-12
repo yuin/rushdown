@@ -27,23 +27,22 @@ In short, I wanted something like [goldmark](https://github.com/yuin/goldmark) w
   parsers for block-level elements, parsers for inline-level elements,
   transformers for paragraphs, transformers for the whole AST structure, and
   renderers.
-- **Performance.**  rushdown is one of the fastest CommonMark parser Rust implementations compared to [pulldown-cmark](https://docs.rs/pulldown-cmark/latest/pulldown_cmark/), [comrak](https://docs.rs/comrak/latest/comrak/), and [markdown-rs](https://docs.rs/markdown/latest/markdown/).
+- **Performance.**  rushdown is one of the fastest CommonMark parser Rust implementations compared to [pulldown-cmark](https://docs.rs/pulldown-cmark/latest/pulldown_cmark/), [comrak](https://docs.rs/comrak/latest/comrak/), [markdown-rs](https://docs.rs/markdown/latest/markdown/), [cmark](https://github.com/commonmark/cmark), and [goldmark](https://github.com/yuin/goldmark).
 - **Robust.**  rushdown is tested with `cargo fuzz`.
 - **Built-in extensions.**  rushdown ships with GFM extensions.
 
 ## Benchmark
 You can run this benchmark by `make bench`
 
-rushdown builds a clean, extensible AST structure, achieves full compliance with CommonMark, all while being one of the fastest CommonMark parser implementation written in Rust.
+rushdown is designed to keep an easy-to-use doubly linked list AST (which has a high construction cost), and can convert real-world documents quickly.
 
 ```text
-rushdown-cached         time: 3.1845 ms
-rushdown                time: 3.3427 ms
-markdown-rs             time: 89.692 ms
-comrak                  time: 4.2451 ms
-pulldown-cmark          time: 6.0037 ms
-cmark                   time: 3.6439 ms
-goldmark                time: 5.6161 ms
+rushdown                time: 2.3999 ms
+markdown-rs             time: 77.604 ms
+comrak                  time: 3.2684 ms
+pulldown-cmark          time: 1.1468 ms
+cmark                   time: 2.6900 ms
+goldmark                time: 3.9443 ms
 ```
 
 ## Security
@@ -214,7 +213,8 @@ heading {#id .className attrName=attrValue}
 
 | Option | Default value | Description |
 | --- | --- | --- |
-| `initial_size` | `1024` | The initial capacity of the arena. |
+| `initial_size` | `1024` | The initial capacity of the arena. This defaults to 0. If this is set to 0, arena will be created with hints |
+| `source_len_hint` | `0` | A hint for the length of the source text. This is used to estimate the size of the arena. |
 
 ### GFM Parser options
 

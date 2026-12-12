@@ -58,7 +58,6 @@ fn criterion_benchmark(c: &mut Criterion) {
                 let parser = pulldown_cmark::Parser::new(s.as_str());
                 let mut html_output = String::new();
                 pulldown_cmark::html::push_html(&mut html_output, parser);
-                comrak::markdown_to_html(s.as_str(), &comrak::Options::default());
             })
         });
     }

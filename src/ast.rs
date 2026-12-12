@@ -599,17 +599,16 @@ impl NodeRef {
 // Arena {{{
 
 /// Options for creating a new arena.
-#[derive(Debug, Clone, Copy)]
+#[derive(Default, Debug, Clone, Copy)]
 pub struct ArenaOptions {
     /// Size of the initial arena for nodes.
-    /// This defaults to 1024.
+    /// This defaults to 0.
+    /// If this is set to 0, arena will be created with hints.
     pub initial_size: usize,
-}
 
-impl Default for ArenaOptions {
-    fn default() -> Self {
-        Self { initial_size: 1024 }
-    }
+    /// Hint for the length of the source text.
+    /// This will be used if `initial_size` is set to 0.
+    pub source_len_hint: usize,
 }
 
 /// Represents an arena for storing nodes in the single document.
@@ -638,9 +637,18 @@ impl Arena {
 
     /// Creates a new arena with the specified options.
     pub fn with_options(options: ArenaOptions) -> Self {
+        let initial_size = if options.initial_size == 0 {
+            if options.source_len_hint == 0 {
+                1024
+            } else {
+                (options.source_len_hint / 16).min(1024)
+            }
+        } else {
+            options.initial_size
+        };
         Self {
-            arena: Vec::with_capacity(options.initial_size),
-            free_indicies: Vec::with_capacity(options.initial_size / 16),
+            arena: Vec::with_capacity(initial_size),
+            free_indicies: Vec::with_capacity(initial_size / 16),
             id_seq: 0,
         }
     }
@@ -1048,7 +1056,7 @@ impl Block {
         if let Some(source) = &mut self.source {
             source.push(line);
         } else {
-            self.source = Some(Vec::with_capacity(16));
+            self.source = Some(Vec::with_capacity(4));
             self.source.as_mut().unwrap().push(line);
         }
     }

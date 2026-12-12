@@ -1186,7 +1186,11 @@ impl Parser {
     pub fn parse(&self, source: &str, options: ParseOptions<'_>) -> (Arena, NodeRef) {
         let mut reader =
             text::BasicReader::with_decoder(source, text::Decoder::new(self.options.escaped_space));
-        let mut arena = Arena::with_options(self.options.arena);
+        let arena_options = ArenaOptions {
+            source_len_hint: source.len(),
+            ..self.options.arena
+        };
+        let mut arena = Arena::with_options(arena_options);
         let context = &mut Context::new();
         context.simple_link_triggerable = self.simple_link_triggerable;
         let reg = self.context_key_registry.borrow();
