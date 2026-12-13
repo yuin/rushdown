@@ -247,7 +247,7 @@ pub(crate) fn scan_html_block_open_7(line: &[u8]) -> Option<()> {
     let tag_name =
         unsafe { core::str::from_utf8_unchecked(&line[tag_name_start..i]).to_ascii_lowercase() };
     if ALLOWED_BLOCK_TAGS.contains_key(&tag_name)
-        || matches!(tag_name.as_str(), "pre" | "script" | "style" | "textarea")
+        || (!closing && matches!(tag_name.as_str(), "pre" | "script" | "style" | "textarea"))
     {
         return None;
     }

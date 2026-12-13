@@ -1168,3 +1168,23 @@ options: {enableEscape=true}
 <hr />
 <blockquote>\n<pre><code>   a\n    \n   b\n</code></pre>\n</blockquote>
 //= = = = = = = = = = = = = = = = = = = = = = = =//
+
+
+81: lone closing tags of raw text elements each start a separate HTML block
+//- - - - - - - - -//
+</script>
+foo
+
+</style>
+bar
+
+</pre>
+baz
+//- - - - - - - - -//
+</script>
+foo
+</style>
+bar
+</pre>
+baz
+//= = = = = = = = = = = = = = = = = = = = = = = =//
