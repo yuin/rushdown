@@ -213,7 +213,7 @@ heading {#id .className attrName=attrValue}
 
 | Option | Default value | Description |
 | --- | --- | --- |
-| `initial_size` | `1024` | The initial capacity of the arena. This defaults to 0. If this is set to 0, arena will be created with hints |
+| `initial_size` | `0` | The initial capacity of the arena. This defaults to 0. If this is set to 0, arena will be created with hints |
 | `source_len_hint` | `0` | A hint for the length of the source text. This is used to estimate the size of the arena. |
 
 ### GFM Parser options
