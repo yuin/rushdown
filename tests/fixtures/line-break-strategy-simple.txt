@@ -117,3 +117,57 @@ GoでWebアプリケーションを開発しています。
 <p>私はプログラマーです。東京の会社に勤めています。
 GoでWebアプリケーションを開発しています。</p>
 //= = = = = = = = = = = = = = = = = = = = = = = =//
+
+15: soft line breaks around inline nodes
+//- - - - - - - - -//
+commit
+[`abc`](https://example.com)の
+
+See
+<https://example.com>の
+
+See
+![図](a.png)
+again
+
+日本
+![語](a.png)
+
+See
+![](a.png)の
+
+あ
+![](a.png)
+い
+
+[*a*
+](https://example.com)の
+
+[*あ*
+](https://example.com)の
+
+[`abc`](https://example.com)
+日本
+
+![a
+](a.png)日本
+//- - - - - - - - -//
+<p>commit
+<a href="https://example.com"><code>abc</code></a>の</p>
+<p>See
+<a href="https://example.com">https://example.com</a>の</p>
+<p>See
+<img src="a.png" alt="図" />
+again</p>
+<p>日本<img src="a.png" alt="語" /></p>
+<p>See
+<img src="a.png" alt="" />の</p>
+<p>あ<img src="a.png" alt="" />い</p>
+<p><a href="https://example.com"><em>a</em>
+</a>の</p>
+<p><a href="https://example.com"><em>あ</em></a>の</p>
+<p><a href="https://example.com"><code>abc</code></a>
+日本</p>
+<p><img src="a.png" alt="a
+" />日本</p>
+//= = = = = = = = = = = = = = = = = = = = = = = =//

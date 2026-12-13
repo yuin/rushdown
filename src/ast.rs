@@ -1261,15 +1261,19 @@ impl Node {
     }
 
     /// Returns the first character found in the children of this node.
+    /// At most 64 children are visited.
     pub fn first_char_of_children(&self, arena: &Arena, source: &str) -> Option<char> {
         self.children(arena)
+            .take(MAX_CHILD_CHAR_SCAN)
             .find_map(|c| arena[c].first_char(arena, source))
     }
 
     /// Returns the last character found in the children of this node.
+    /// At most 64 children are visited.
     pub fn last_char_of_children(&self, arena: &Arena, source: &str) -> Option<char> {
         self.children(arena)
             .rev()
+            .take(MAX_CHILD_CHAR_SCAN)
             .find_map(|c| arena[c].last_char(arena, source))
     }
 
@@ -1383,13 +1387,17 @@ impl DoubleEndedIterator for NodesMut {
     }
 }
 
+/// The maximum number of children visited while looking for the first or last
+/// visible character of a node.
+const MAX_CHILD_CHAR_SCAN: usize = 64;
+
 /// Provides the visible characters at the boundaries of an inline node.
 /// These characters are used by line break strategies to decide whether a soft line
 /// break should be rendered.
 ///
 /// Implementors receive the [`Node`] that holds this data so the default implementations
 /// can descend into its children. Text and code spans use their decoded values, and raw
-/// HTML is treated as `<` and `>`. All other inline nodes use the first or last character
+/// HTML is treated as `<` and `>`. Auto links use their link text. All other inline nodes use the first or last character
 /// found in their descendants.
 ///
 /// This trait is a supertrait of [`ExtensionData`] because extensions can add inline
@@ -3102,7 +3110,21 @@ impl PrettyPrint for Link {
     }
 }
 
-impl InlineChars for Link {}
+impl InlineChars for Link {
+    fn first_char(&self, node: &Node, arena: &Arena, source: &str) -> Option<char> {
+        match &self.link_kind {
+            LinkKind::Auto(auto) => auto.text.value(source).chars().next(),
+            _ => node.first_char_of_children(arena, source),
+        }
+    }
+
+    fn last_char(&self, node: &Node, arena: &Arena, source: &str) -> Option<char> {
+        match &self.link_kind {
+            LinkKind::Auto(auto) => auto.text.value(source).chars().next_back(),
+            _ => node.last_char_of_children(arena, source),
+        }
+    }
+}
 
 impl From<Link> for KindData {
     fn from(data: Link) -> Self {

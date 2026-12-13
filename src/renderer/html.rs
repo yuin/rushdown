@@ -741,8 +741,7 @@ impl<W: TextWrite> renderer::BuiltinNodesRenderer<W> for BuiltinNodesRenderer<W>
                         if last.is_none() {
                             last = last_char_of_siblings(arena, node_ref, source);
                         }
-                        let first =
-                            first_char_of_siblings(arena, arena[node_ref].next_sibling(), source);
+                        let first = first_char_of_siblings(arena, node_ref, source);
                         if strategy.soft_line_break(last, first) {
                             w.write_char('\n')?;
                         }
@@ -925,36 +924,69 @@ impl<W: TextWrite> renderer::BuiltinNodesRenderer<W> for BuiltinNodesRenderer<W>
 
 // }}} BuiltinNodesRenderer
 
+/// The maximum number of nodes visited while looking for a character around a soft line break.
+const MAX_CHAR_SCAN: usize = 16;
+
+/// Returns the last visible character at or before `node_ref`.
 fn last_char_of_siblings(arena: &ast::Arena, node_ref: ast::NodeRef, source: &str) -> Option<char> {
-    let mut cur = Some(node_ref);
-    while let Some(c) = cur {
-        if arena[c].kind_data().typ() != ast::NodeType::Inline {
-            break;
-        }
-        if let Some(ch) = arena[c].last_char(arena, source) {
-            return Some(ch);
-        }
-        cur = arena[c].previous_sibling();
-    }
-    None
+    arena[node_ref]
+        .last_char(arena, source)
+        .or_else(|| adjacent_char(arena, node_ref, source, false))
 }
 
+/// Returns the first visible character after `node_ref`.
 fn first_char_of_siblings(
     arena: &ast::Arena,
-    start: Option<ast::NodeRef>,
+    node_ref: ast::NodeRef,
     source: &str,
 ) -> Option<char> {
-    let mut cur = start;
-    while let Some(c) = cur {
-        if arena[c].kind_data().typ() != ast::NodeType::Inline {
-            break;
+    adjacent_char(arena, node_ref, source, true)
+}
+
+/// Searches the inline nodes following (`forward`) or preceding `node_ref` for a visible
+/// character. If the search reaches the end of an inline container, it continues with the
+/// siblings of that container.
+fn adjacent_char(
+    arena: &ast::Arena,
+    node_ref: ast::NodeRef,
+    source: &str,
+    forward: bool,
+) -> Option<char> {
+    let mut budget = MAX_CHAR_SCAN;
+    let mut node = node_ref;
+    loop {
+        let mut cur = if forward {
+            arena[node].next_sibling()
+        } else {
+            arena[node].previous_sibling()
+        };
+        while let Some(c) = cur {
+            if arena[c].kind_data().typ() != ast::NodeType::Inline {
+                return None;
+            }
+            budget -= 1;
+            if budget == 0 {
+                return None;
+            }
+            let ch = if forward {
+                arena[c].first_char(arena, source)
+            } else {
+                arena[c].last_char(arena, source)
+            };
+            if ch.is_some() {
+                return ch;
+            }
+            cur = if forward {
+                arena[c].next_sibling()
+            } else {
+                arena[c].previous_sibling()
+            };
         }
-        if let Some(ch) = arena[c].first_char(arena, source) {
-            return Some(ch);
+        node = arena[node].parent()?;
+        if arena[node].kind_data().typ() != ast::NodeType::Inline {
+            return None;
         }
-        cur = arena[c].next_sibling();
     }
-    None
 }
 
 // Renderer {{{
