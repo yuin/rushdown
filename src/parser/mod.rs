@@ -1480,42 +1480,37 @@ impl Parser {
         'try_lines: while let Some((line, _)) = block_reader.peek_line_bytes() {
             let mut line_len = line.len();
             let mut flags = LineBreakFlags::empty();
-            let has_nl = line.ends_with(b"\n");
-            if ((line_len >= 3 && line[line_len - 2] == b'\\' && line[line_len - 3] != b'\\')
-                || (line_len == 2 && line[line_len - 2] == b'\\'))
-                && has_nl
-            {
-                line_len -= 2;
-                flags |= LineBreakFlags::HARD_LINE_BREAK | LineBreakFlags::VISIBLE;
-            } else if ((line_len >= 4
-                && line[line_len - 3] == b'\\'
-                && line[line_len - 2] == b'\r'
-                && line[line_len - 4] != b'\\')
-                || (line_len == 3 && line[line_len - 3] == b'\\' && line[line_len - 2] == b'\r'))
-                && has_nl
-            {
-                line_len -= 3;
-                flags |= LineBreakFlags::HARD_LINE_BREAK | LineBreakFlags::VISIBLE;
-            } else if line_len >= 3
-                && line[line_len - 3] == b' '
-                && line[line_len - 2] == b' '
-                && has_nl
-            {
-                line_len -= 3;
-                flags |= LineBreakFlags::HARD_LINE_BREAK;
-            } else if line_len >= 4
-                && line[line_len - 4] == b' '
-                && line[line_len - 3] == b' '
-                && line[line_len - 2] == b'\r'
-                && has_nl
-            {
-                line_len -= 4;
-                flags |= LineBreakFlags::HARD_LINE_BREAK;
-            } else if has_nl {
-                // If the line ends with a newline character, but it is not a hardlineBreak, then it is a softLinebreak
-                // If the line ends with a hardlineBreak, then it cannot end with a softLinebreak
-                // See https://spec.commonmark.org/0.30/#soft-line-breaks
-                flags |= LineBreakFlags::SOFT_LINE_BREAK;
+            if line.ends_with(b"\n") {
+                let content_end = if line_len >= 2 && line[line_len - 2] == b'\r' {
+                    line_len - 2
+                } else {
+                    line_len - 1
+                };
+                let backslashes = line[..content_end]
+                    .iter()
+                    .rev()
+                    .take_while(|&&b| b == b'\\')
+                    .count();
+                if backslashes % 2 == 1 {
+                    line_len = content_end - 1;
+                    flags |= LineBreakFlags::HARD_LINE_BREAK | LineBreakFlags::VISIBLE;
+                } else if line_len >= 3 && line[line_len - 3] == b' ' && line[line_len - 2] == b' '
+                {
+                    line_len -= 3;
+                    flags |= LineBreakFlags::HARD_LINE_BREAK;
+                } else if line_len >= 4
+                    && line[line_len - 4] == b' '
+                    && line[line_len - 3] == b' '
+                    && line[line_len - 2] == b'\r'
+                {
+                    line_len -= 4;
+                    flags |= LineBreakFlags::HARD_LINE_BREAK;
+                } else {
+                    // If the line ends with a newline character, but it is not a hardlineBreak, then it is a softLinebreak
+                    // If the line ends with a hardlineBreak, then it cannot end with a softLinebreak
+                    // See https://spec.commonmark.org/0.30/#soft-line-breaks
+                    flags |= LineBreakFlags::SOFT_LINE_BREAK;
+                }
             }
 
             let (l, mut start_position) = block_reader.position();
