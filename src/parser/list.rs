@@ -1,7 +1,7 @@
 extern crate alloc;
 
 use alloc::rc::Rc;
-use core::{cell::RefCell, ops::Range};
+use core::{cell::RefCell, cmp::max, ops::Range};
 
 #[allow(unused_imports)]
 #[cfg(all(not(feature = "std"), feature = "no-std-unix-debug"))]
@@ -14,7 +14,7 @@ use crate::{
     parser::{is_thematic_break, matches_setext_heading_bar, BlockParser, Context, State},
     text,
     text::Reader,
-    util::{indent_position, indent_width, is_blank},
+    util::{indent_position, indent_width, indent_width_n, is_blank},
 };
 
 const SKIP_LIST_PARSER: &str = "_slp";
@@ -105,7 +105,7 @@ impl BlockParser for ListParser {
         let Some((line, segment)) = reader.peek_line_bytes() else {
             return Some(State::HAS_CHILDREN);
         };
-        if is_blank(&line) {
+        if reader.is_blank_line() {
             if let Some(last_child_ref) = arena[node_ref].last_child() {
                 if !arena[last_child_ref].has_children() {
                     ctx.insert(self.empty_list_item_with_blank_lines, true);
@@ -138,7 +138,7 @@ impl BlockParser for ListParser {
         let last_is_empty = arena[node_ref]
             .last_child()
             .is_some_and(|r| !arena[r].has_children());
-        let (indent, _) = indent_width(&line, reader.line_offset());
+        let (indent, _) = indent_width_n(&line, reader.line_offset(), max(offset, 4));
 
         let empty_with_blank_lines =
             last_is_empty && matches!(ctx.get(self.empty_list_item_with_blank_lines), Some(true));
@@ -312,7 +312,7 @@ impl BlockParser for ListItemParser {
             return Some(State::HAS_CHILDREN);
         };
 
-        if is_blank(&line) {
+        if reader.is_blank_line() {
             reader.advance_to_eol();
             return Some(State::HAS_CHILDREN);
         }
@@ -320,7 +320,7 @@ impl BlockParser for ListItemParser {
         let empty_item_with_blank_lines =
             matches!(ctx.get(self.empty_list_item_with_blank_lines), Some(true));
         let is_empty = !arena[node_ref].has_children() && empty_item_with_blank_lines;
-        let (indent, _) = indent_width(&line, reader.line_offset());
+        let (indent, _) = indent_width_n(&line, reader.line_offset(), max(offset, 4));
         if (is_empty || indent < offset) && indent < 4 {
             // new list item found
             if parse_list_item(&line).is_some() {

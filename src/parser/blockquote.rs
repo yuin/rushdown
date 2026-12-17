@@ -3,7 +3,7 @@ use crate::{
     parser::{BlockParser, Context, State},
     text,
     text::Reader as _,
-    util::{indent_width, tab_width},
+    util::{indent_width_n, tab_width},
 };
 
 /// [`BlockParser`] for blockquotes.
@@ -19,8 +19,8 @@ impl BlockquoteParser {
 
 fn process(reader: &mut text::BasicReader) -> Option<()> {
     let (line, _) = reader.peek_line_bytes()?;
-    let (_, mut pos) = indent_width(&line, reader.line_offset());
-    if pos >= line.len() || line[pos] != b'>' {
+    let (w, mut pos) = indent_width_n(&line, reader.line_offset(), 4);
+    if w > 3 || pos >= line.len() || line[pos] != b'>' {
         return None;
     }
     pos += 1;

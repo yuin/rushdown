@@ -129,3 +129,50 @@ fn test_unmatched_delimiters_performance() {
         parser::Options::default(),
     );
 }
+
+#[test]
+fn test_deep_nested_list_performance() {
+    let n = 4000;
+    let mut source = String::new();
+    for i in 0..n {
+        source.push_str(&"  ".repeat(i));
+        source.push_str("* foo\n");
+    }
+    assert_fast(
+        "Parsing deep nested lists",
+        &source,
+        parser::Options::default(),
+    );
+}
+
+#[test]
+fn test_deep_nested_list_with_blank_lines_performance() {
+    let n = 4000;
+    let mut source = String::new();
+    for i in 0..n {
+        source.push_str(&"  ".repeat(i));
+        source.push_str("* foo\n");
+        source.push_str(&" ".repeat(2 * i));
+        source.push('\n');
+    }
+    assert_fast(
+        "Parsing deep nested lists with blank lines",
+        &source,
+        parser::Options::default(),
+    );
+}
+
+#[test]
+fn test_deep_nested_tab_indented_list_performance() {
+    let n = 2000;
+    let mut source = String::new();
+    for i in 0..n {
+        source.push_str(&"\t".repeat(i));
+        source.push_str("* foo\n");
+    }
+    assert_fast(
+        "Parsing deep nested tab-indented lists",
+        &source,
+        parser::Options::default(),
+    );
+}

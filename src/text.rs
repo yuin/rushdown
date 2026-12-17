@@ -1052,6 +1052,10 @@ pub trait Reader<'a> {
     /// Returns None if the end of the source is reached.
     fn peek_line(&self) -> Option<(Cow<'a, str>, Segment)>;
 
+    /// Returns true if the rest of the current line is blank.
+    /// It is true at the end of the input.
+    fn is_blank_line(&mut self) -> bool;
+
     /// Advances the internal pointer.
     fn advance(&mut self, n: usize);
 
@@ -1132,6 +1136,28 @@ pub trait Reader<'a> {
 
 //   BasicReader {{{
 
+#[derive(Debug, Default, Clone, Copy)]
+struct BlankCache {
+    stop: usize,
+    from: usize,
+    next: usize,
+}
+
+impl BlankCache {
+    fn is_blank(&mut self, src: &[u8], start: usize, stop: usize) -> bool {
+        if self.stop != stop || start < self.from || start > self.next {
+            let mut i = start;
+            while i < stop && is_space(src[i]) {
+                i += 1;
+            }
+            self.stop = stop;
+            self.from = start;
+            self.next = i;
+        }
+        self.next >= stop
+    }
+}
+
 /// [`Reader`] implementation for byte slices.
 pub struct BasicReader<'a> {
     source: &'a str,
@@ -1142,6 +1168,7 @@ pub struct BasicReader<'a> {
     head: usize,
     line_offset: Option<usize>,
     decoder: Decoder,
+    blank: BlankCache,
 }
 
 impl<'a> BasicReader<'a> {
@@ -1163,6 +1190,7 @@ impl<'a> BasicReader<'a> {
             head: 0,
             line_offset: None,
             decoder,
+            blank: BlankCache::default(),
         };
         b.reset_position();
         b
@@ -1197,6 +1225,11 @@ impl<'a> Reader<'a> for BasicReader<'a> {
     }
 
     fn set_padding(&mut self, padding: usize) {
+        if let Some(offset) = self.line_offset {
+            self.line_offset = offset
+                .checked_add(self.pos.padding())
+                .and_then(|v| v.checked_sub(padding));
+        }
         self.pos.padding = padding as u8;
     }
 
@@ -1243,39 +1276,67 @@ impl<'a> Reader<'a> for BasicReader<'a> {
         None
     }
 
+    fn is_blank_line(&mut self) -> bool {
+        if self.pos.start() >= self.source_length || self.pos.start() >= self.pos.stop() {
+            return true;
+        }
+        self.blank
+            .is_blank(self.bsource, self.pos.start(), self.pos.stop())
+    }
+
     fn advance(&mut self, n: usize) {
         if self.source_length == 0 {
             return;
         }
 
         if n < self.pos.len() && self.pos.padding() == 0 {
-            if let Some(offset) = self.line_offset {
-                if memchr(b'\t', &self.bsource[self.pos.start..self.pos.start + n]).is_some() {
-                    self.line_offset = None;
+            if let Some(mut offset) = self.line_offset {
+                let advanced = &self.bsource[self.pos.start..self.pos.start + n];
+                if memchr(b'\t', advanced).is_none() {
+                    offset += n;
                 } else {
-                    self.line_offset = Some(offset + n);
+                    for &c in advanced {
+                        if c == b'\t' {
+                            offset += util::tab_width(offset);
+                        } else {
+                            offset += 1;
+                        }
+                    }
                 }
+                self.line_offset = Some(offset);
             }
             self.pos.start += n;
             return;
         }
-        self.line_offset = None;
+        let mut lo = self.line_offset;
         let mut n = n;
         while n > 0 && self.pos.start < self.source_length {
             if self.pos.padding != 0 {
                 self.pos.padding -= 1;
+                if let Some(v) = &mut lo {
+                    *v += 1;
+                }
                 n -= 1;
                 continue;
             }
-            if self.bsource[self.pos.start] == b'\n' {
+            let c = self.bsource[self.pos.start];
+            if c == b'\n' {
                 self.advance_line();
+                lo = None;
                 n -= 1;
                 continue;
             }
-
+            if let Some(v) = &mut lo {
+                if c == b'\t' {
+                    *v += util::tab_width(*v);
+                } else {
+                    *v += 1;
+                }
+            }
             self.pos.start += 1;
             n -= 1;
         }
+        self.line_offset = lo;
     }
 
     fn advance_and_set_padding(&mut self, n: usize, padding: usize) {
@@ -1322,13 +1383,17 @@ impl<'a> Reader<'a> for BasicReader<'a> {
             return;
         }
 
-        self.line_offset = None;
+        let old_start = self.pos.start;
+        let old_padding = self.pos.padding;
         if let Some(i) = memchr(b'\n', &self.bsource[self.pos.start..]) {
             self.pos.start += i;
         } else {
             self.pos.start = self.source_length;
         }
         self.pos.padding = 0;
+        if self.pos.start != old_start || old_padding != 0 {
+            self.line_offset = None;
+        }
     }
 
     fn line_offset(&mut self) -> usize {
@@ -1389,6 +1454,7 @@ pub struct BlockReader<'a> {
     last: usize,
     line_offset: Option<usize>,
     decoder: Decoder,
+    blank: BlankCache,
 }
 
 impl<'a> BlockReader<'a> {
@@ -1409,6 +1475,7 @@ impl<'a> BlockReader<'a> {
             last: 0,
             line_offset: None,
             decoder,
+            blank: BlankCache::default(),
         };
         b.reset(block);
         b
@@ -1444,6 +1511,7 @@ impl<'a> BlockReader<'a> {
                     last: self.last,
                     line_offset: self.line_offset,
                     decoder: self.decoder,
+                    blank: BlankCache::default(),
                 },
                 line,
                 pos,
@@ -1477,6 +1545,7 @@ impl<'a> BlockReader<'a> {
                     last: 0,
                     line_offset: None,
                     decoder: self.decoder,
+                    blank: BlankCache::default(),
                 },
                 from_line,
                 from_pos,
@@ -1684,6 +1753,17 @@ impl<'a> Reader<'a> for BlockReader<'a> {
             return Some((self.pos.str(self.source), self.pos));
         }
         None
+    }
+
+    fn is_blank_line(&mut self) -> bool {
+        let Some(l) = self.line else {
+            return true;
+        };
+        if l >= self.block.len() || self.pos.start() >= self.last {
+            return true;
+        }
+        self.blank
+            .is_blank(self.bsource, self.pos.start(), self.pos.stop())
     }
 
     fn advance(&mut self, n: usize) {
@@ -1962,12 +2042,11 @@ mod tests {
         assert_eq!(reader.line_offset, Some(2));
         assert_eq!(reader.line_offset(), 2);
 
-        // Crossing a tab invalidates the cached offset; the recomputed value
-        // is the visual column after the tab.
+        // Crossing a tab updates the cached offset to the visual column after
+        // the tab.
         reader.advance(1);
-        assert_eq!(reader.line_offset, None);
-        assert_eq!(reader.line_offset(), 2 + util::tab_width(2));
         assert_eq!(reader.line_offset, Some(2 + util::tab_width(2)));
+        assert_eq!(reader.line_offset(), 2 + util::tab_width(2));
 
         // Subsequent tab-free advances keep the offset cached.
         reader.advance(2);

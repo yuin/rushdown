@@ -369,6 +369,25 @@ pub const fn indent_width(s: &[u8], current_pos: usize) -> (usize, usize) {
     (width, pos)
 }
 
+/// Returns the indent width and the number of bytes consumed for `s`,
+/// stopping once the width reaches `limit`.
+pub const fn indent_width_n(s: &[u8], current_pos: usize, limit: usize) -> (usize, usize) {
+    let mut width = 0;
+    let mut pos = 0;
+    while pos < s.len() && width < limit {
+        let b = s[pos];
+        if b == b' ' {
+            width += 1;
+        } else if b == b'\t' {
+            width += tab_width(current_pos + width);
+        } else {
+            break;
+        }
+        pos += 1;
+    }
+    (width, pos)
+}
+
 /// Returns the width of a tab at the given position.
 pub const fn tab_width(current_pos: usize) -> usize {
     4 - (current_pos % 4)

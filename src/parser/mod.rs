@@ -90,8 +90,8 @@ use crate::{
     text::Reader,
     util,
     util::{
-        fold_case_full, is_blank, is_punct, is_space, to_link_reference, trim_left,
-        trim_left_space, trim_right, trim_right_space, utf8_len, HashMap, HashSet, Prioritized,
+        fold_case_full, is_punct, is_space, to_link_reference, trim_left, trim_left_space,
+        trim_right, trim_right_space, utf8_len, HashMap, HashSet, Prioritized,
     },
 };
 
@@ -1408,12 +1408,12 @@ impl Parser {
                 cur_line_blank.clear();
                 for i in 0..l {
                     let be = ctx.opened_blocks[i];
-                    let Some((line, _)) = reader.peek_line_bytes() else {
+                    if reader.peek_line_bytes().is_none() {
                         self.close_blocks(arena, last_index, 0, reader, ctx);
                         reader.advance_line();
                         break;
                     };
-                    cur_line_blank.push(is_blank(line.as_ref()));
+                    cur_line_blank.push(reader.is_blank_line());
                     // If node is a paragraph, open_blocks determines whether it is continuable.
                     // So we do not process paragraphs here.
                     if !matches_kind!(arena, be.n, Paragraph) {
