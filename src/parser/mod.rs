@@ -325,7 +325,7 @@ impl Context {
             block_offset: None,
             block_indent: None,
             link_references: None,
-            opened_blocks: Vec::new(),
+            opened_blocks: Vec::with_capacity(32),
             delimiters: ParseStack::new(),
             link_labels: ParseStack::new(),
             link_bottoms: ParseStack::new(),
@@ -735,6 +735,7 @@ pub struct Parser {
     inline_parsers: Vec<AnyInlineParser>,
     inline_parser_index: Vec<Option<Vec<usize>>>,
     triggerable: [bool; 256],
+    inline_special: [bool; 256],
     simple_link_triggerable: [bool; 256],
 
     tmp_ast_transformers: Option<Vec<Prioritized<AnyAstTransformer>>>,
@@ -939,6 +940,7 @@ impl Parser {
             inline_parsers: Vec::new(),
             inline_parser_index: iter::repeat_n(0, 256).map(|_| None).collect(),
             triggerable: [false; 256],
+            inline_special: [false; 256],
             simple_link_triggerable: [false; 256],
 
             tmp_ast_transformers: None,
@@ -1090,6 +1092,11 @@ impl Parser {
             }
             if space_triggers_only_linkify {
                 self.simple_link_triggerable[b' ' as usize] = false;
+            }
+
+            for ch in 0..256 {
+                self.inline_special[ch] =
+                    self.triggerable[ch] || ch == b'\\' as usize || ch == b'\n' as usize;
             }
         }
         if let Some(mut tmp_ast_transformers) = self.tmp_ast_transformers.take() {
@@ -1408,7 +1415,7 @@ impl Parser {
                 cur_line_blank.clear();
                 for i in 0..l {
                     let be = ctx.opened_blocks[i];
-                    if reader.peek_line_bytes().is_none() {
+                    if reader.peek_line_segment().is_none() {
                         self.close_blocks(arena, last_index, 0, reader, ctx);
                         reader.advance_line();
                         break;
@@ -1515,7 +1522,24 @@ impl Parser {
 
             let (l, mut start_position) = block_reader.position();
             let mut n = 0;
-            for i in 0..line_len {
+            let mut i = 0;
+            while i < line_len {
+                if i != 0 && !escaped {
+                    match line[i..line_len]
+                        .iter()
+                        .position(|&b| self.inline_special[b as usize])
+                    {
+                        Some(off) => {
+                            n += off;
+                            i += off;
+                            escaped = false;
+                        }
+                        None => {
+                            n += line_len - i;
+                            break;
+                        }
+                    }
+                }
                 let c = line[i];
                 if c == b'\n' {
                     break;
@@ -1572,17 +1596,20 @@ impl Parser {
                 if escaped {
                     escaped = false;
                     n += 1;
+                    i += 1;
                     continue;
                 }
 
                 if c == b'\\' {
                     escaped = true;
                     n += 1;
+                    i += 1;
                     continue;
                 }
 
                 escaped = false;
                 n += 1;
+                i += 1;
             }
 
             if n != 0 {
@@ -1705,6 +1732,7 @@ impl BlockParser for AnyBlockParser {
         }
     }
 
+    #[inline]
     fn open(
         &self,
         arena: &mut Arena,
@@ -1727,6 +1755,7 @@ impl BlockParser for AnyBlockParser {
         }
     }
 
+    #[inline]
     fn cont(
         &self,
         arena: &mut Arena,

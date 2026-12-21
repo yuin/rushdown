@@ -189,26 +189,42 @@ impl BlockParser for FencedCodeBlockParser {
         let fdata = as_kind_data!(arena, node_ref, CodeBlock)
             .fence_data()
             .unwrap();
-        let (w, pos) = indent_width(&line, reader.line_offset());
-        if w < 4 {
-            let mut i = pos;
+        let first = line.first().copied().unwrap_or(b'\n');
+        let has_indent = first == b' ' || first == b'\t';
+        if has_indent {
+            let (w, pos) = indent_width(&line, reader.line_offset());
+            if w < 4 {
+                let mut i = pos;
+                while i < line.len() && line[i] == fdata.char {
+                    i += 1;
+                }
+                let length = i - pos;
+                if length >= fdata.length && is_blank(&line[i..]) {
+                    reader.advance_to_eol();
+                    return None;
+                }
+            }
+        } else if first == fdata.char {
+            let mut i = 0;
             while i < line.len() && line[i] == fdata.char {
                 i += 1;
             }
-            let length = i - pos;
-            if length >= fdata.length && is_blank(&line[i..]) {
+            if i >= fdata.length && is_blank(&line[i..]) {
                 reader.advance_to_eol();
                 return None;
             }
         }
-        let (pos, padding) =
+        let (pos, padding) = if !has_indent && fdata.indent == 0 {
+            (0, segment.padding())
+        } else {
             indent_position_padding(&line, reader.line_offset(), segment.padding(), fdata.indent)
                 .or_else(|| {
-                Some((
-                    max(0usize, indent_width(&line, 0).1 - segment.padding()),
-                    0usize,
-                ))
-            })?;
+                    Some((
+                        max(0usize, indent_width(&line, 0).1 - segment.padding()),
+                        0usize,
+                    ))
+                })?
+        };
         let mut seg: Segment = (segment.start() + pos, segment.stop(), padding).into();
         seg = seg.with_force_newline(true);
         // if code block line starts with a tab, keep a tab as it is.

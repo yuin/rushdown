@@ -5,7 +5,7 @@ extern crate alloc;
 use alloc::{borrow::Cow, string::String, vec::Vec};
 use core::{fmt::Debug, ops::Range};
 
-use memchr::{memchr, memchr2};
+use memchr::memchr2;
 
 #[allow(unused_imports)]
 #[cfg(all(not(feature = "std"), feature = "no-std-unix-debug"))]
@@ -14,8 +14,8 @@ use crate::{
     error::Result,
     renderer::TextWrite,
     util::{
-        self, is_blank, is_space, try_resolve_entity_reference, try_resolve_numeric_reference,
-        try_unescape_punct, utf8_len, TinyVec, UnescapePunctResult,
+        self, find_char, is_blank, is_space, try_resolve_entity_reference,
+        try_resolve_numeric_reference, try_unescape_punct, utf8_len, TinyVec, UnescapePunctResult,
     },
 };
 
@@ -439,6 +439,12 @@ impl From<CodeSpanValue> for Value {
     }
 }
 
+#[derive(Debug, Clone)]
+enum CodeSpanValueVariants {
+    Indices(TinyVec<Index>),
+    String(String),
+}
+
 /// A value for inline codes.
 ///
 /// This value normalizes its content: line endings are converted to spaces.
@@ -446,40 +452,40 @@ impl From<CodeSpanValue> for Value {
 /// This value is never decoded.
 #[derive(Debug, Clone)]
 pub struct CodeSpanValue {
-    indices: TinyVec<Index>,
-    string: Option<String>,
+    inner: CodeSpanValueVariants,
 }
 
 impl CodeSpanValue {
     /// Creates a new [`CodeSpanValue`] backed by the source.
     pub fn from_indices(indices: impl Into<TinyVec<Index>>) -> Self {
         Self {
-            indices: indices.into(),
-            string: None,
+            inner: CodeSpanValueVariants::Indices(indices.into()),
         }
     }
 
     /// Creates a new [`CodeSpanValue`] backed by the given string.
     pub fn from_string(s: impl Into<String>) -> Self {
         Self {
-            indices: TinyVec::empty(),
-            string: Some(s.into()),
+            inner: CodeSpanValueVariants::String(s.into()),
         }
     }
 
     /// Returns indices of this value if this value is backed by the source.
     pub fn indices(&self) -> Option<&[Index]> {
-        match &self.string {
-            Some(_) => None,
-            None => Some(self.indices.as_slice()),
+        match &self.inner {
+            CodeSpanValueVariants::Indices(indices) => Some(indices.as_slice()),
+            CodeSpanValueVariants::String(_) => None,
         }
     }
 
     /// Returns the source range covering all indices if they are contiguous.
     fn contiguous_range(&self) -> Option<(usize, usize)> {
-        let first = self.indices.first()?;
+        let CodeSpanValueVariants::Indices(indices) = &self.inner else {
+            return None;
+        };
+        let first = indices.first()?;
         let mut stop = first.stop();
-        for idx in self.indices.iter().skip(1) {
+        for idx in indices.iter().skip(1) {
             if idx.start() != stop {
                 return None;
             }
@@ -490,9 +496,9 @@ impl CodeSpanValue {
 
     /// Returns the source bytes of this value without normalization.
     pub fn bytes<'a>(&'a self, source: &'a str) -> Cow<'a, [u8]> {
-        match &self.string {
-            Some(s) => Cow::Borrowed(s.as_bytes()),
-            None => match (self.indices.get(0), self.indices.get(1)) {
+        match &self.inner {
+            CodeSpanValueVariants::String(s) => Cow::Borrowed(s.as_bytes()),
+            CodeSpanValueVariants::Indices(indices) => match (indices.get(0), indices.get(1)) {
                 (None, _) => Cow::Borrowed(&[]),
                 (Some(f), None) => Cow::Borrowed(f.bytes(source)),
                 _ => {
@@ -500,7 +506,7 @@ impl CodeSpanValue {
                         return Cow::Borrowed(&source.as_bytes()[start..stop]);
                     }
                     let mut v = Vec::new();
-                    for idx in self.indices.iter() {
+                    for idx in indices.iter() {
                         v.extend_from_slice(idx.bytes(source));
                     }
                     Cow::Owned(v)
@@ -512,7 +518,7 @@ impl CodeSpanValue {
     /// Returns the normalized string value.
     pub fn value<'a>(&'a self, source: &'a str) -> Cow<'a, str> {
         let bytes = self.bytes(source);
-        if memchr(b'\n', &bytes).is_none() {
+        if find_char(b'\n', &bytes).is_none() {
             return match bytes {
                 Cow::Borrowed(b) => Cow::Borrowed(unsafe { core::str::from_utf8_unchecked(b) }),
                 Cow::Owned(v) => Cow::Owned(unsafe { String::from_utf8_unchecked(v) }),
@@ -529,17 +535,17 @@ impl CodeSpanValue {
 
     /// Returns true if the value is empty, otherwise false.
     pub fn is_empty(&self) -> bool {
-        match &self.string {
-            Some(s) => s.is_empty(),
-            None => self.indices.iter().all(|i| i.is_empty()),
+        match &self.inner {
+            CodeSpanValueVariants::String(s) => s.is_empty(),
+            CodeSpanValueVariants::Indices(indices) => indices.iter().all(|i| i.is_empty()),
         }
     }
 
     /// Returns the length of the raw value in bytes.
     pub fn len(&self) -> usize {
-        match &self.string {
-            Some(s) => s.len(),
-            None => self.indices.iter().map(|i| i.len()).sum(),
+        match &self.inner {
+            CodeSpanValueVariants::String(s) => s.len(),
+            CodeSpanValueVariants::Indices(indices) => indices.iter().map(|i| i.len()).sum(),
         }
     }
 }
@@ -861,6 +867,7 @@ impl Segment {
     }
 
     /// Returns the bytes of the segment from the source.
+    #[inline(always)]
     pub fn bytes<'a>(&self, source: &'a str) -> Cow<'a, [u8]> {
         if self.padding == 0
             && (!self.force_newline || source.as_bytes().get(self.stop - 1) == Some(&b'\n'))
@@ -1144,17 +1151,25 @@ struct BlankCache {
 }
 
 impl BlankCache {
+    #[inline(always)]
     fn is_blank(&mut self, src: &[u8], start: usize, stop: usize) -> bool {
-        if self.stop != stop || start < self.from || start > self.next {
-            let mut i = start;
-            while i < stop && is_space(src[i]) {
-                i += 1;
-            }
-            self.stop = stop;
-            self.from = start;
-            self.next = i;
+        if start >= stop {
+            return true;
         }
-        self.next >= stop
+        if !is_space(src[start]) {
+            return false;
+        }
+        if self.stop == stop && start >= self.from && start <= self.next {
+            return self.next >= stop;
+        }
+        let mut i = start;
+        while i < stop && is_space(src[i]) {
+            i += 1;
+        }
+        self.stop = stop;
+        self.from = start;
+        self.next = i;
+        i >= stop
     }
 }
 
@@ -1163,7 +1178,7 @@ pub struct BasicReader<'a> {
     source: &'a str,
     bsource: &'a [u8],
     source_length: usize,
-    line: Option<usize>,
+    line: usize,
     pos: Segment,
     head: usize,
     line_offset: Option<usize>,
@@ -1185,7 +1200,7 @@ impl<'a> BasicReader<'a> {
             source,
             bsource,
             source_length,
-            line: None,
+            line: NO_LINE,
             pos: Segment::new(0, 0),
             head: 0,
             line_offset: None,
@@ -1206,19 +1221,21 @@ impl<'a> Reader<'a> for BasicReader<'a> {
         self.decoder
     }
 
+    #[inline(always)]
     fn position(&self) -> (usize, Segment) {
-        (self.line.unwrap_or(0), self.pos)
+        (if self.line == NO_LINE { 0 } else { self.line }, self.pos)
     }
 
     fn reset_position(&mut self) {
-        self.line = None;
+        self.line = NO_LINE;
         self.head = 0;
         self.line_offset = None;
         self.advance_line();
     }
 
+    #[inline(always)]
     fn set_position(&mut self, line: usize, pos: Segment) {
-        self.line = Some(line);
+        self.line = line;
         self.pos = pos;
         self.head = pos.start;
         self.line_offset = None;
@@ -1246,6 +1263,7 @@ impl<'a> Reader<'a> for BasicReader<'a> {
         EOS
     }
 
+    #[inline(always)]
     fn peek_line_segment(&self) -> Option<Segment> {
         if self.source_length == 0 {
             return None;
@@ -1256,6 +1274,7 @@ impl<'a> Reader<'a> for BasicReader<'a> {
         None
     }
 
+    #[inline(always)]
     fn peek_line_bytes(&self) -> Option<(Cow<'a, [u8]>, Segment)> {
         if self.source_length == 0 {
             return None;
@@ -1266,6 +1285,7 @@ impl<'a> Reader<'a> for BasicReader<'a> {
         None
     }
 
+    #[inline(always)]
     fn peek_line(&self) -> Option<(Cow<'a, str>, Segment)> {
         if self.source_length == 0 {
             return None;
@@ -1292,7 +1312,7 @@ impl<'a> Reader<'a> for BasicReader<'a> {
         if n < self.pos.len() && self.pos.padding() == 0 {
             if let Some(mut offset) = self.line_offset {
                 let advanced = &self.bsource[self.pos.start..self.pos.start + n];
-                if memchr(b'\t', advanced).is_none() {
+                if find_char(b'\t', advanced).is_none() {
                     offset += n;
                 } else {
                     for &c in advanced {
@@ -1312,29 +1332,44 @@ impl<'a> Reader<'a> for BasicReader<'a> {
         let mut n = n;
         while n > 0 && self.pos.start < self.source_length {
             if self.pos.padding != 0 {
-                self.pos.padding -= 1;
+                let take = n.min(self.pos.padding as usize);
+                self.pos.padding -= take as u8;
                 if let Some(v) = &mut lo {
-                    *v += 1;
+                    *v += take;
                 }
-                n -= 1;
+                n -= take;
                 continue;
             }
-            let c = self.bsource[self.pos.start];
-            if c == b'\n' {
+            let start = self.pos.start;
+            let limit = (start + n).min(self.source_length);
+            let mut i = start;
+            while i < limit && self.bsource[i] != b'\n' {
+                i += 1;
+            }
+            if i > start {
+                if let Some(v) = &mut lo {
+                    let run = &self.bsource[start..i];
+                    if find_char(b'\t', run).is_none() {
+                        *v += i - start;
+                    } else {
+                        for &c in run {
+                            if c == b'\t' {
+                                *v += util::tab_width(*v);
+                            } else {
+                                *v += 1;
+                            }
+                        }
+                    }
+                }
+                n -= i - start;
+                self.pos.start = i;
+            }
+            if n > 0 && self.pos.start < self.source_length && self.bsource[self.pos.start] == b'\n'
+            {
                 self.advance_line();
                 lo = None;
                 n -= 1;
-                continue;
             }
-            if let Some(v) = &mut lo {
-                if c == b'\t' {
-                    *v += util::tab_width(*v);
-                } else {
-                    *v += 1;
-                }
-            }
-            self.pos.start += 1;
-            n -= 1;
         }
         self.line_offset = lo;
     }
@@ -1346,38 +1381,37 @@ impl<'a> Reader<'a> for BasicReader<'a> {
         }
     }
 
+    #[inline(always)]
     fn advance_line(&mut self) {
         self.line_offset = None;
         if self.source_length == 0 || self.pos.start >= self.source_length {
             return;
         }
 
-        if self.line.is_some() {
+        if self.line != NO_LINE {
             self.pos.start = self.pos.stop;
             if self.pos.start >= self.source_length {
                 return;
             }
             self.pos.stop = self.source_length;
-            if self.bsource[self.pos.start] != b'\n' {
-                if let Some(i) = memchr(b'\n', &self.bsource[self.pos.start..]) {
-                    self.pos.stop = self.pos.start + i + 1;
-                }
-            } else {
-                self.pos.stop = self.pos.start + 1;
+            let rest = &self.bsource[self.pos.start..];
+            if let Some(i) = find_char(b'\n', rest) {
+                self.pos.stop = self.pos.start + i + 1;
             }
-            self.line = Some(self.line.unwrap() + 1);
+            self.line += 1;
         } else {
-            if let Some(i) = memchr(b'\n', self.bsource) {
+            if let Some(i) = find_char(b'\n', self.bsource) {
                 self.pos = (0, i + 1).into();
             } else {
                 self.pos = (0, self.source_length).into();
             }
-            self.line = Some(0);
+            self.line = 0;
         }
         self.head = self.pos.start;
         self.pos.padding = 0;
     }
 
+    #[inline(always)]
     fn advance_to_eol(&mut self) {
         if self.source_length == 0 || self.pos.start >= self.source_length {
             return;
@@ -1385,10 +1419,19 @@ impl<'a> Reader<'a> for BasicReader<'a> {
 
         let old_start = self.pos.start;
         let old_padding = self.pos.padding;
-        if let Some(i) = memchr(b'\n', &self.bsource[self.pos.start..]) {
-            self.pos.start += i;
+        if self.pos.start < self.pos.stop
+            && self.pos.stop <= self.source_length
+            && self.bsource[self.pos.stop - 1] == b'\n'
+        {
+            // The current segment already ends right after a newline.
+            self.pos.start = self.pos.stop - 1;
         } else {
-            self.pos.start = self.source_length;
+            let rest = &self.bsource[self.pos.start..];
+            if let Some(i) = find_char(b'\n', rest) {
+                self.pos.start += i;
+            } else {
+                self.pos.start = self.source_length;
+            }
         }
         self.pos.padding = 0;
         if self.pos.start != old_start || old_padding != 0 {
@@ -1443,12 +1486,14 @@ impl<'a> Reader<'a> for BasicReader<'a> {
 
 //   BlockReader {{{
 
+const NO_LINE: usize = usize::MAX;
+
 /// [`Reader`] implementation for given blocks.
 pub struct BlockReader<'a> {
     source: &'a str,
     bsource: &'a [u8],
     block: &'a Block,
-    line: Option<usize>,
+    line: usize,
     pos: Segment,
     head: usize,
     last: usize,
@@ -1469,7 +1514,7 @@ impl<'a> BlockReader<'a> {
             source,
             bsource: source.as_bytes(),
             block,
-            line: None,
+            line: NO_LINE,
             pos: Segment::new(0, 0),
             head: 0,
             last: 0,
@@ -1490,7 +1535,7 @@ impl<'a> BlockReader<'a> {
     /// Returns Values that contains value between the current position and the given
     /// position.
     pub fn between_current(&mut self, line: usize, pos: Segment) -> Value {
-        if line == self.line.unwrap_or(0) {
+        if line == if self.line == NO_LINE { 0 } else { self.line } {
             let seg = self.block[line];
             if pos.start() >= seg.start() && self.pos.start() <= seg.stop() {
                 return block_to_values(
@@ -1539,7 +1584,7 @@ impl<'a> BlockReader<'a> {
                     source: self.source,
                     bsource: self.bsource,
                     block: self.block,
-                    line: Some(to_line),
+                    line: to_line,
                     pos: to_pos,
                     head: 0,
                     last: 0,
@@ -1640,12 +1685,13 @@ impl<'a> Reader<'a> for BlockReader<'a> {
         self.decoder
     }
 
+    #[inline(always)]
     fn position(&self) -> (usize, Segment) {
-        (self.line.unwrap_or(0), self.pos)
+        (if self.line == NO_LINE { 0 } else { self.line }, self.pos)
     }
 
     fn reset_position(&mut self) {
-        self.line = None;
+        self.line = NO_LINE;
         self.head = 0;
         self.last = 0;
         self.line_offset = None;
@@ -1659,9 +1705,10 @@ impl<'a> Reader<'a> for BlockReader<'a> {
         self.advance_line();
     }
 
+    #[inline(always)]
     fn set_position(&mut self, line: usize, pos: Segment) {
         self.line_offset = None;
-        self.line = Some(line);
+        self.line = line;
         self.pos = pos;
         if line < self.block.len() {
             self.head = self.block[line].start;
@@ -1680,7 +1727,7 @@ impl<'a> Reader<'a> for BlockReader<'a> {
         if self.pos.padding() != 0 {
             return SPACE[0];
         }
-        let l = self.line.unwrap();
+        let l = self.line;
         if self.pos.is_empty() {
             if l < self.block.len() - 1 {
                 let next = &self.block[l + 1];
@@ -1702,7 +1749,7 @@ impl<'a> Reader<'a> for BlockReader<'a> {
         if self.bsource.is_empty() || self.block.is_empty() {
             return None;
         }
-        let l = self.line.unwrap();
+        let l = self.line;
         if self.pos.is_empty() {
             if l < self.block.len() - 1 {
                 let s = self.block[l + 1].start;
@@ -1717,11 +1764,12 @@ impl<'a> Reader<'a> for BlockReader<'a> {
         None
     }
 
+    #[inline(always)]
     fn peek_line_bytes(&self) -> Option<(Cow<'a, [u8]>, Segment)> {
         if self.bsource.is_empty() || self.block.is_empty() {
             return None;
         }
-        let l = self.line.unwrap();
+        let l = self.line;
         if self.pos.is_empty() {
             if l < self.block.len() - 1 {
                 let s = self.block[l + 1].start;
@@ -1736,11 +1784,12 @@ impl<'a> Reader<'a> for BlockReader<'a> {
         None
     }
 
+    #[inline(always)]
     fn peek_line(&self) -> Option<(Cow<'a, str>, Segment)> {
         if self.bsource.is_empty() || self.block.is_empty() {
             return None;
         }
-        let l = self.line.unwrap();
+        let l = self.line;
         if self.pos.is_empty() {
             if l < self.block.len() - 1 {
                 let s = self.block[l + 1].start;
@@ -1756,10 +1805,8 @@ impl<'a> Reader<'a> for BlockReader<'a> {
     }
 
     fn is_blank_line(&mut self) -> bool {
-        let Some(l) = self.line else {
-            return true;
-        };
-        if l >= self.block.len() || self.pos.start() >= self.last {
+        let l = self.line;
+        if l == NO_LINE || l >= self.block.len() || self.pos.start() >= self.last {
             return true;
         }
         self.blank
@@ -1772,7 +1819,7 @@ impl<'a> Reader<'a> for BlockReader<'a> {
         }
         if n < self.pos.len() && self.pos.padding() == 0 {
             if let Some(offset) = self.line_offset {
-                if memchr(b'\t', &self.bsource[self.pos.start..self.pos.start + n]).is_some() {
+                if find_char(b'\t', &self.bsource[self.pos.start..self.pos.start + n]).is_some() {
                     self.line_offset = None;
                 } else {
                     self.line_offset = Some(offset + n);
@@ -1785,18 +1832,29 @@ impl<'a> Reader<'a> for BlockReader<'a> {
         let mut n = n;
         while n > 0 && self.pos.start < self.last {
             if self.pos.padding != 0 {
-                self.pos.padding -= 1;
-                n -= 1;
+                let take = n.min(self.pos.padding as usize);
+                self.pos.padding -= take as u8;
+                n -= take;
                 continue;
             }
-            if self.pos.start >= self.pos.stop - 1 && self.pos.stop < self.last {
+            let stop = self.pos.stop;
+            if self.pos.start >= stop - 1 && stop < self.last {
                 self.advance_line();
                 n -= 1;
                 continue;
             }
-
-            self.pos.start += 1;
-            n -= 1;
+            let limit = if stop < self.last {
+                stop - 1
+            } else {
+                self.last
+            };
+            let avail = limit.saturating_sub(self.pos.start);
+            if avail == 0 {
+                break;
+            }
+            let take = n.min(avail);
+            self.pos.start += take;
+            n -= take;
         }
     }
 
@@ -1811,9 +1869,10 @@ impl<'a> Reader<'a> for BlockReader<'a> {
         if self.bsource.is_empty() || self.block.is_empty() {
             return;
         }
-        let l = match self.line {
-            Some(l) => l + 1,
-            None => 0,
+        let l = if self.line == NO_LINE {
+            0
+        } else {
+            self.line + 1
         };
         if l < self.block.len() {
             self.set_position(l, self.block[l]);
@@ -1867,7 +1926,7 @@ impl<'a> Reader<'a> for BlockReader<'a> {
             return '\n';
         }
         let first_line = &self.block[0];
-        if self.line.unwrap_or(0) == 0 && self.pos.start() <= first_line.start() {
+        if (self.line == NO_LINE || self.line == 0) && self.pos.start() <= first_line.start() {
             return '\n';
         }
 

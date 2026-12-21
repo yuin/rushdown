@@ -5,14 +5,16 @@ extern crate alloc;
 
 use alloc::string::String;
 
-use memchr::memchr;
-
 use crate::{
     as_kind_data,
     error::Error,
     matches_kind,
     renderer::{self, BuiltinNodesRenderer as _, *},
-    util::{self, escape_html, escape_url, try_escape_html_byte, AsciiWordSet, EscapeUrlOptions},
+    text,
+    util::{
+        self, escape_html, escape_url, find_char, swar_zero_mask, try_escape_html_byte, word_at,
+        AsciiWordSet, EscapeUrlOptions,
+    },
 };
 
 // FormatOptions {{{
@@ -447,9 +449,7 @@ impl<W: TextWrite> renderer::BuiltinNodesRenderer<W> for BuiltinNodesRenderer<W>
                 w.write_str("\"")?;
             }
             w.write_str(">")?;
-            for line in kd.value().iter(source) {
-                write_text(w, &line)?;
-            }
+            write_lines(w, kd.value(), source, false)?;
         } else {
             w.write_str("</code></pre>\n")?;
         }
@@ -556,9 +556,7 @@ impl<W: TextWrite> renderer::BuiltinNodesRenderer<W> for BuiltinNodesRenderer<W>
         if entering {
             if self.format_options.allows_unsafe {
                 let kd = as_kind_data!(arena, node_ref, HtmlBlock);
-                for line in kd.value().iter(source) {
-                    write_html(w, &line)?;
-                }
+                write_lines(w, kd.value(), source, true)?;
             } else {
                 w.write_str("<!-- raw HTML omitted -->\n")?;
             }
@@ -1173,7 +1171,7 @@ impl<W: TextWrite + ?Sized> TextWrite for HtmlWriter<'_, W> {
     fn write_str(&mut self, s: &str) -> Result<()> {
         let bytes = s.as_bytes();
         let mut i = 0;
-        while let Some(rel) = memchr::memchr(0, &bytes[i..]) {
+        while let Some(rel) = find_char(0, &bytes[i..]) {
             let j = i + rel;
             if j != i {
                 self.0.write_str(&s[i..j])?;
@@ -1196,13 +1194,33 @@ impl<W: TextWrite + ?Sized> TextWrite for HtmlWriter<'_, W> {
 /// decodes and encodes the value in a single pass.
 pub struct TextWriter<'w, W: TextWrite + ?Sized>(&'w mut W);
 
-/// Bytes that need HTML escaping. Keep this in sync with
-/// [`try_escape_html_byte`].
-const HTML_ESCAPED_BYTES: [u8; 5] = [0x00, b'"', b'&', b'<', b'>'];
+/// Below this length, scanning byte by byte is cheaper than the word-at-a-time scan.
+const TEXT_WRITER_JUMP_THRESHOLD: usize = 8;
 
-/// Below this length, scanning byte by byte is cheaper than setting up the
-/// jump-table search.
-const TEXT_WRITER_JUMP_THRESHOLD: usize = 32;
+/// `"` (0x22) and `&` (0x26) differ only in bit 2, and `<` (0x3C) and `>`
+/// (0x3E) differ only in bit 1, so each pair can share one comparison.
+const SET_BIT2: u64 = 0x0404_0404_0404_0404;
+const CLEAR_BIT1: u64 = 0xFDFD_FDFD_FDFD_FDFD;
+
+/// Finds the first byte that needs HTML escaping.
+#[inline(always)]
+fn find_escape_html_byte(bytes: &[u8]) -> Option<usize> {
+    let mut i = 0;
+    while i + 8 <= bytes.len() {
+        let w = word_at(bytes, i);
+        let mask = swar_zero_mask(w, 0)
+            | swar_zero_mask(w | SET_BIT2, b'&')
+            | swar_zero_mask(w & CLEAR_BIT1, b'<');
+        if mask != 0 {
+            return Some(i + (mask.trailing_zeros() as usize >> 3));
+        }
+        i += 8;
+    }
+    bytes[i..]
+        .iter()
+        .position(|&b| util::html_escape_tag(b) != 0)
+        .map(|r| i + r)
+}
 
 impl<'w, W: TextWrite + ?Sized> TextWriter<'w, W> {
     /// Creates a new [`TextWriter`] that writes to `w`.
@@ -1215,11 +1233,13 @@ impl<'w, W: TextWrite + ?Sized> TextWriter<'w, W> {
         let bytes = s.as_bytes();
         let mut n = 0;
         for (i, &b) in bytes.iter().enumerate() {
-            if let Some(rep) = try_escape_html_byte(b) {
+            if util::html_escape_tag(b) != 0 {
                 if i != n {
                     self.0.write_str(&s[n..i])?;
                 }
-                self.0.write_str(rep)?;
+                if let Some(rep) = try_escape_html_byte(b) {
+                    self.0.write_str(rep)?;
+                }
                 n = i + 1;
             }
         }
@@ -1231,35 +1251,20 @@ impl<'w, W: TextWrite + ?Sized> TextWriter<'w, W> {
 }
 
 impl<W: TextWrite + ?Sized> TextWrite for TextWriter<'_, W> {
+    #[inline]
     fn write_str(&mut self, s: &str) -> Result<()> {
         let bytes = s.as_bytes();
         if bytes.len() < TEXT_WRITER_JUMP_THRESHOLD {
             return self.write_short(s);
         }
 
-        // Find the first occurrence of each escapable byte, then jump between
-        // them instead of examining every byte. Positions are refreshed only
-        // for the bytes we have just consumed, so this stays linear even for
-        // a long run of escapes.
-        let mut positions = [None; 5];
-        for (i, &c) in HTML_ESCAPED_BYTES.iter().enumerate() {
-            positions[i] = memchr(c, bytes);
-        }
-        if positions.iter().all(|p| p.is_none()) {
-            return self.0.write_str(s);
-        }
-
+        let len = bytes.len();
         let mut n = 0;
-        loop {
-            let mut next: Option<usize> = None;
-            for p in positions.into_iter().flatten() {
-                if next.is_none_or(|m| p < m) {
-                    next = Some(p);
-                }
-            }
-            let Some(i) = next else {
+        while n < len {
+            let Some(rel) = find_escape_html_byte(&bytes[n..]) else {
                 break;
             };
+            let i = n + rel;
             if i > n {
                 self.0.write_str(&s[n..i])?;
             }
@@ -1267,13 +1272,8 @@ impl<W: TextWrite + ?Sized> TextWrite for TextWriter<'_, W> {
                 self.0.write_str(rep)?;
             }
             n = i + 1;
-            for (k, pos) in positions.iter_mut().enumerate() {
-                if pos.is_some_and(|p| p < n) {
-                    *pos = memchr(HTML_ESCAPED_BYTES[k], &bytes[n..]).map(|p| n + p);
-                }
-            }
         }
-        if n < bytes.len() {
+        if n < len {
             self.0.write_str(&s[n..])?;
         }
         Ok(())
@@ -1366,7 +1366,64 @@ pub fn is_in_tight_list(arena: &ast::Arena, node_ref: ast::NodeRef) -> bool {
     false
 }
 
-#[inline]
+/// Writes all lines in `lines` to `w`, calling `write` for each contiguous run.
+fn write_lines<W: TextWrite + ?Sized>(
+    w: &mut W,
+    lines: &text::Lines,
+    source: &str,
+    raw_html: bool,
+) -> Result<()> {
+    #[inline(always)]
+    fn write_one<W: TextWrite + ?Sized>(w: &mut W, s: &str, raw_html: bool) -> Result<()> {
+        if raw_html {
+            write_html(w, s)
+        } else {
+            write_text(w, s)
+        }
+    }
+
+    match lines {
+        text::Lines::Empty => Ok(()),
+        text::Lines::String(s) => write_one(w, s, raw_html),
+        text::Lines::Segments(segments) => {
+            let bytes = source.as_bytes();
+            let mut i = 0;
+            while i < segments.len() {
+                let seg = &segments[i];
+                let seg_ends_newline =
+                    seg.stop() > 0 && seg.stop() <= bytes.len() && bytes[seg.stop() - 1] == b'\n';
+                if seg.padding() == 0 && (!seg.force_newline() || seg_ends_newline) {
+                    let start = seg.start();
+                    let mut stop = seg.stop();
+                    let mut j = i + 1;
+                    while j < segments.len() {
+                        let next = &segments[j];
+                        let next_stop = next.stop();
+                        let next_ends_newline = next_stop > 0
+                            && next_stop <= bytes.len()
+                            && bytes[next_stop - 1] == b'\n';
+                        if next.start() != stop
+                            || next.padding() != 0
+                            || (next.force_newline() && !next_ends_newline)
+                        {
+                            break;
+                        }
+                        stop = next_stop;
+                        j += 1;
+                    }
+                    write_one(w, &source[start..stop], raw_html)?;
+                    i = j;
+                } else {
+                    let line = seg.str(source);
+                    write_one(w, &line, raw_html)?;
+                    i += 1;
+                }
+            }
+            Ok(())
+        }
+    }
+}
+
 fn write_bytes<W: TextWrite + ?Sized>(w: &mut W, bytes: &[u8]) -> Result<()> {
     unsafe {
         w.write_str(core::str::from_utf8_unchecked(bytes))

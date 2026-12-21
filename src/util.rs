@@ -213,6 +213,28 @@ impl AsciiWordSet {
 
 //   }}} AsciiWordSet
 
+/// Word-sized helpers for scanning ASCII byte slices without SIMD intrinsics.
+const SWAR_ONES: u64 = 0x0101_0101_0101_0101;
+const SWAR_HIGHS: u64 = 0x8080_8080_8080_8080;
+
+/// Returns a mask with the high bit set for each byte in `word` equal to `byte`.
+///
+/// Extra bits may be set for bytes that follow a match because subtraction
+/// borrows across byte lanes. The lowest set bit always belongs to the first
+/// matching byte, which is how callers derive the position.
+#[inline(always)]
+pub(crate) const fn swar_zero_mask(word: u64, byte: u8) -> u64 {
+    let x = word ^ SWAR_ONES.wrapping_mul(byte as u64);
+    x.wrapping_sub(SWAR_ONES) & !x & SWAR_HIGHS
+}
+
+/// Reads the little-endian 8-byte word at `i`.
+#[inline(always)]
+pub(crate) fn word_at(bytes: &[u8], i: usize) -> u64 {
+    let word: [u8; 8] = bytes[i..i + 8].try_into().unwrap();
+    u64::from_le_bytes(word)
+}
+
 const SPACES: [u8; 7] = [b' ', b'\t', b'\n', b'\r', 0x0b, 0x0c, 0x0d];
 
 const SPACE_TABLE: [i8; 256] = [
@@ -478,7 +500,7 @@ pub(crate) fn try_unescape_punct(s: &[u8], pos: usize, escaped_space: bool) -> U
 /// If `escaped_space` is true, a halfspace escaped by backslash is ignored.
 pub fn unescape_puncts<'a>(c: impl Into<Cow<'a, [u8]>>, escaped_space: bool) -> Cow<'a, [u8]> {
     let cw = c.into();
-    if memchr::memchr(b'\\', cw.as_ref()).is_none() {
+    if find_char(b'\\', cw.as_ref()).is_none() {
         return cw;
     }
     let mut cow = CowByteBuffer::new(cw);
@@ -560,6 +582,25 @@ pub fn collapse_spaces<'a>(c: impl Into<Cow<'a, [u8]>>) -> Cow<'a, [u8]> {
     }
 
     c
+}
+
+/// Finds the first given character in `bytes`.
+///
+/// This function is similar to `memchr::memchr`, but it uses a SWAR-based implementation for small slices.
+#[inline]
+pub(crate) fn find_char(c: u8, bytes: &[u8]) -> Option<usize> {
+    if bytes.len() >= 64 {
+        return memchr::memchr(c, bytes);
+    }
+    let mut i = 0;
+    while i + 8 <= bytes.len() {
+        let mask = swar_zero_mask(word_at(bytes, i), c);
+        if mask != 0 {
+            return Some(i + (mask.trailing_zeros() as usize >> 3));
+        }
+        i += 8;
+    }
+    bytes[i..].iter().position(|&b| b == c).map(|r| i + r)
 }
 
 // }}} String utilities
@@ -1022,21 +1063,36 @@ const HTML_AMP: &str = "&amp;";
 const HTML_LESS: &str = "&lt;";
 const HTML_GREATER: &str = "&gt;";
 
-const HTML_ESCAPE_TABLE: [Option<&str>; 256] = {
-    let mut table = [None; 256];
-    table[0] = Some("\u{FFFD}");
-    table[b'"' as usize] = Some(HTML_QUOTE);
-    table[b'&' as usize] = Some(HTML_AMP);
-    table[b'<' as usize] = Some(HTML_LESS);
-    table[b'>' as usize] = Some(HTML_GREATER);
+/// Maps bytes to their HTML escape kind.
+/// 0: no escape, 1: NUL, 2: `"`, 3: `&`, 4: `<`, 5: `>`.
+const HTML_ESCAPE_TAG: [u8; 256] = {
+    let mut table = [0; 256];
+    table[0] = 1;
+    table[b'"' as usize] = 2;
+    table[b'&' as usize] = 3;
+    table[b'<' as usize] = 4;
+    table[b'>' as usize] = 5;
     table
 };
+
+/// Returns the HTML escape kind of the given byte.
+#[inline(always)]
+pub(crate) const fn html_escape_tag(b: u8) -> u8 {
+    HTML_ESCAPE_TAG[b as usize]
+}
 
 /// Returns HTML escaped bytes if the given byte should be escaped,
 /// otherwise None.
 #[inline(always)]
 pub const fn try_escape_html_byte(b: u8) -> Option<&'static str> {
-    HTML_ESCAPE_TABLE[b as usize]
+    match html_escape_tag(b) {
+        1 => Some("\u{FFFD}"),
+        2 => Some(HTML_QUOTE),
+        3 => Some(HTML_AMP),
+        4 => Some(HTML_LESS),
+        5 => Some(HTML_GREATER),
+        _ => None,
+    }
 }
 
 /// Escapes HTML special characters in the given byte slice.
@@ -1108,7 +1164,7 @@ pub(crate) fn try_resolve_numeric_reference(s: &[u8], pos: usize) -> Option<(usi
 /// Resolves numeric references like '&#1234;' in the given byte slice.
 pub fn resolve_numeric_references<'a>(c: impl Into<Cow<'a, [u8]>>) -> Cow<'a, [u8]> {
     let cw = c.into();
-    if memchr::memchr(b'&', cw.as_ref()).is_none() {
+    if find_char(b'&', cw.as_ref()).is_none() {
         return cw;
     }
     let mut cow = CowByteBuffer::new(cw);
@@ -1151,7 +1207,7 @@ pub(crate) fn try_resolve_entity_reference(s: &[u8], pos: usize) -> Option<(usiz
 /// Otherwise, it only resolves a small set of common entities.
 pub fn resolve_entity_references<'a>(c: impl Into<Cow<'a, [u8]>>) -> Cow<'a, [u8]> {
     let cw = c.into();
-    if memchr::memchr(b'&', cw.as_ref()).is_none() {
+    if find_char(b'&', cw.as_ref()).is_none() {
         return cw;
     }
     let mut cow = CowByteBuffer::new(cw);

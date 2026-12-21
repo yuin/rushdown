@@ -95,6 +95,8 @@
 extern crate alloc;
 
 use alloc::{borrow::Cow, boxed::Box, format, string::String, vec, vec::Vec};
+// NodeRef {{{
+use core::num::{NonZeroU32, NonZeroUsize};
 use core::{
     any::Any,
     error::Error as CoreError,
@@ -112,19 +114,40 @@ use crate::{
     util::{StringMap, TinyVec},
 };
 
-// NodeRef {{{
-
 /// Represents a referene to a node in the document.
-#[derive(Default, Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy)]
 pub struct NodeRef {
-    cell: usize,
-    id: usize,
+    /// Index of the node in the arena, stored as `index + 1` so that
+    /// `Option<NodeRef>` can use the null niche and stay 8 bytes.
+    cell: NonZeroU32,
+    id: u32,
+}
+
+impl Default for NodeRef {
+    #[inline(always)]
+    fn default() -> Self {
+        NodeRef::new(0, 0)
+    }
 }
 
 impl NodeRef {
     /// Creates a new NodeRef with the given index and id.
     pub const fn new(cell: usize, id: usize) -> Self {
-        Self { cell, id }
+        assert!(cell < u32::MAX as usize);
+        assert!(id <= u32::MAX as usize);
+        let cell = match NonZeroU32::new((cell as u32) + 1) {
+            Some(cell) => cell,
+            None => panic!("invalid cell"),
+        };
+        Self {
+            cell,
+            id: id as u32,
+        }
+    }
+
+    #[inline(always)]
+    const fn cell_index(self) -> usize {
+        (self.cell.get() - 1) as usize
     }
 }
 
@@ -138,13 +161,16 @@ impl Eq for NodeRef {}
 
 /// An undefined NodeRef constant.
 pub const NODE_REF_UNDEFINED: NodeRef = NodeRef {
-    cell: usize::MAX,
-    id: usize::MAX,
+    cell: match NonZeroU32::new(u32::MAX) {
+        Some(cell) => cell,
+        None => panic!("unreachable"),
+    },
+    id: u32::MAX,
 };
 
 impl Display for NodeRef {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
-        write!(f, "NodeRef(cell:{}, id:{})", self.cell, self.id)
+        write!(f, "NodeRef(cell:{}, id:{})", self.cell_index(), self.id)
     }
 }
 
@@ -152,9 +178,10 @@ impl NodeRef {
     /// Appends a child node to this node.
     /// This is a fast version that does not check for existing parent.
     pub(crate) fn append_child_fast(self, arena: &mut Arena, child_ref: NodeRef) {
-        let lastref_opt = arena[self].last_child;
+        let lastref_opt;
         {
             let s = &mut arena[self];
+            lastref_opt = s.last_child;
             s.last_child = Some(child_ref);
             if lastref_opt.is_none() {
                 s.first_child = Some(child_ref);
@@ -167,8 +194,6 @@ impl NodeRef {
         }
         if let Some(lastref) = lastref_opt {
             arena[lastref].next_sibling = Some(child_ref);
-        } else {
-            arena[self].first_child = Some(child_ref);
         }
     }
 
@@ -186,10 +211,14 @@ impl NodeRef {
         if arena[child_ref].parent().is_some() {
             child_ref.try_remove(arena)?;
         }
-        let lastref_opt = arena.try_get(self)?.last_child;
-        arena[self].last_child = Some(child_ref);
-        if lastref_opt.is_none() {
-            arena[self].first_child = Some(child_ref);
+        let lastref_opt;
+        {
+            let parent = arena.try_get_mut(self)?;
+            lastref_opt = parent.last_child;
+            parent.last_child = Some(child_ref);
+            if lastref_opt.is_none() {
+                parent.first_child = Some(child_ref);
+            }
         }
         {
             let child = arena.try_get_mut(child_ref)?;
@@ -198,8 +227,6 @@ impl NodeRef {
         }
         if let Some(lastref) = lastref_opt {
             arena.try_get_mut(lastref)?.next_sibling = Some(child_ref);
-        } else {
-            arena[self].first_child = Some(child_ref);
         }
         Ok(())
     }
@@ -252,8 +279,8 @@ impl NodeRef {
         }
 
         // Clear the target node in the arena
-        arena.arena[target_ref.cell] = None;
-        arena.free_indicies.push(target_ref.cell);
+        arena.arena[target_ref.cell_index()] = None;
+        arena.free_indicies.push(target_ref.cell_index());
         Ok(())
     }
 
@@ -455,8 +482,8 @@ impl NodeRef {
             }
         }
         // Clear the node in the arena
-        arena.arena[self.cell] = None;
-        arena.free_indicies.push(self.cell);
+        arena.arena[self.cell_index()] = None;
+        arena.free_indicies.push(self.cell_index());
         Ok(())
     }
 
@@ -641,7 +668,7 @@ impl Arena {
             if options.source_len_hint == 0 {
                 1024
             } else {
-                (options.source_len_hint / 16).min(1024)
+                options.source_len_hint / 32
             }
         } else {
             options.initial_size
@@ -656,29 +683,35 @@ impl Arena {
     /// Returns a Node for the given NodeRef.
     #[inline(always)]
     pub fn get(&self, id: NodeRef) -> Option<&Node> {
-        self.arena.get(id.cell).and_then(|node| node.as_ref())
+        match self.arena.get(id.cell_index()) {
+            Some(Some(node)) => Some(node),
+            _ => None,
+        }
     }
 
     #[inline(always)]
     fn try_get(&self, id: NodeRef) -> Result<&Node> {
-        self.arena
-            .get(id.cell)
-            .and_then(|node| node.as_ref())
-            .ok_or_else(|| Error::invalid_node_ref(id))
+        match self.arena.get(id.cell_index()) {
+            Some(Some(node)) => Ok(node),
+            _ => Err(Error::invalid_node_ref(id)),
+        }
     }
 
     /// Returns a mutable node to a Node for the given NodeRef.
     #[inline(always)]
     pub fn get_mut(&mut self, id: NodeRef) -> Option<&mut Node> {
-        self.arena.get_mut(id.cell).and_then(|node| node.as_mut())
+        match self.arena.get_mut(id.cell_index()) {
+            Some(Some(node)) => Some(node),
+            _ => None,
+        }
     }
 
     #[inline(always)]
     fn try_get_mut(&mut self, id: NodeRef) -> Result<&mut Node> {
-        self.arena
-            .get_mut(id.cell)
-            .and_then(|node| node.as_mut())
-            .ok_or_else(|| Error::invalid_node_ref(id))
+        match self.arena.get_mut(id.cell_index()) {
+            Some(Some(node)) => Ok(node),
+            _ => Err(Error::invalid_node_ref(id)),
+        }
     }
 
     /// Creates a new node ref with the given data.
@@ -705,20 +738,24 @@ impl Arena {
 /// This panics if the NodeRef is invalid.
 impl Index<NodeRef> for Arena {
     type Output = Node;
+    #[inline(always)]
     fn index(&self, node_ref: NodeRef) -> &Self::Output {
-        self.arena[node_ref.cell]
-            .as_ref()
-            .expect("Invalid node reference")
+        match &self.arena[node_ref.cell_index()] {
+            Some(node) => node,
+            None => panic!("Invalid node reference"),
+        }
     }
 }
 
 /// Implements mutable indexing for Arena to access nodes by NodeRef.
 /// This panics if the NodeRef is invalid.
 impl IndexMut<NodeRef> for Arena {
+    #[inline(always)]
     fn index_mut(&mut self, node_ref: NodeRef) -> &mut Self::Output {
-        self.arena[node_ref.cell]
-            .as_mut()
-            .expect("Invalid node reference")
+        match &mut self.arena[node_ref.cell_index()] {
+            Some(node) => node,
+            None => panic!("Invalid node reference"),
+        }
     }
 }
 
@@ -1119,7 +1156,8 @@ pub struct Node {
     previous_sibling: Option<NodeRef>,
     last_child: Option<NodeRef>,
     attributes: Attributes,
-    pos: Option<usize>,
+    /// Position in the source, stored as `pos + 1` so that the option fits in 8 bytes.
+    pos: Option<NonZeroUsize>,
 }
 
 impl Node {
@@ -1292,9 +1330,10 @@ impl Node {
     /// Sets the position of the node in the source text.
     #[inline(always)]
     pub fn set_pos(&mut self, pos: usize) {
-        self.pos = Some(pos);
+        self.pos = NonZeroUsize::new(pos + 1);
     }
 
+    #[inline(always)]
     pub(crate) fn has_pos(&self) -> bool {
         self.pos.is_some()
     }
@@ -1304,7 +1343,7 @@ impl Node {
     pub fn pos(&self) -> Option<usize> {
         match &self.kind_data() {
             KindData::Text(n) => n.index().map(|i| i.start()),
-            _ => self.pos,
+            _ => self.pos.map(|p| p.get() - 1),
         }
     }
 
@@ -1560,6 +1599,37 @@ where
     }
 }
 
+#[inline]
+fn walk_children<E: CoreError + 'static>(
+    arena: &Arena,
+    node: &Node,
+    walker: &mut impl Walk<E>,
+) -> CoreResult<Option<WalkStatus>, CallbackError<E>> {
+    let mut child_opt = node.first_child();
+    while let Some(child_ref) = child_opt {
+        let child_node = arena.try_get(child_ref).map_err(CallbackError::Internal)?;
+        child_opt = child_node.next_sibling();
+        let status = walker
+            .walk(arena, child_ref, true)
+            .map_err(CallbackError::Callback)?;
+        if status == WalkStatus::Stop {
+            return Ok(Some(WalkStatus::Stop));
+        }
+        if status != WalkStatus::SkipChildren && walk_children(arena, child_node, walker)?.is_some()
+        {
+            return Ok(Some(WalkStatus::Stop));
+        }
+        if walker
+            .walk(arena, child_ref, false)
+            .map_err(CallbackError::Callback)?
+            == WalkStatus::Stop
+        {
+            return Ok(Some(WalkStatus::Stop));
+        }
+    }
+    Ok(None)
+}
+
 /// Walks the AST starting from the given node reference.
 /// You can not mutate the AST while walking it.
 /// If you want to mutate the AST, collect the node refs and mutate them after walking.
@@ -1632,13 +1702,8 @@ pub fn walk<E: CoreError + 'static>(
 
     if status != WalkStatus::SkipChildren {
         let node = arena.try_get(node_ref).map_err(CallbackError::Internal)?;
-        let mut child_opt = node.first_child();
-        while let Some(child_ref) = child_opt {
-            let child_node = arena.try_get(child_ref).map_err(CallbackError::Internal)?;
-            if walk(arena, child_ref, walker)? == WalkStatus::Stop {
-                return Ok(WalkStatus::Stop);
-            }
-            child_opt = child_node.next_sibling();
+        if walk_children(arena, node, walker)?.is_some() {
+            return Ok(WalkStatus::Stop);
         }
     }
 
@@ -2697,11 +2762,13 @@ impl Text {
     }
 
     /// Adds the qualifiers to this text.
+    #[inline(always)]
     pub fn add_qualifiers(&mut self, qualifiers: TextQualifier) {
         self.qualifiers |= qualifiers;
     }
 
     /// Returns true if this text has given qualifiers.
+    #[inline(always)]
     pub fn has_qualifiers(&self, qualifiers: TextQualifier) -> bool {
         self.qualifiers.contains(qualifiers)
     }

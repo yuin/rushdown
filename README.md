@@ -37,12 +37,12 @@ You can run this benchmark by `make bench`
 rushdown is designed to keep an easy-to-use doubly linked list AST (which has a high construction cost), and can convert real-world documents quickly.
 
 ```text
-rushdown                time: 2.3999 ms
-markdown-rs             time: 77.604 ms
-comrak                  time: 3.2684 ms
-pulldown-cmark          time: 1.1468 ms
-cmark                   time: 2.6900 ms
-goldmark                time: 3.9443 ms
+rushdown                time: 1.8412 ms
+markdown-rs             time: 73.547 ms
+comrak                  time: 3.3746 ms
+pulldown-cmark          time: 1.1140 ms
+cmark                   time: 2.6575 ms
+goldmark                time: 4.2579 ms
 ```
 
 ## Security
