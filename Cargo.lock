@@ -1441,7 +1441,7 @@ dependencies = [
 
 [[package]]
 name = "rushdown"
-version = "0.20.0"
+version = "0.20.1"
 dependencies = [
  "bitflags 2.13.2",
  "comrak",
