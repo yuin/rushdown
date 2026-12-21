@@ -96,9 +96,9 @@ dependencies = [
 
 [[package]]
 name = "rushdown"
-version = "0.20.0"
+version = "0.20.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "543fae131360b551f7eeec0e498ed8f04874cfb3deb834588aef3f3a11f27a50"
+checksum = "635d3012b28a656cf6631e85785435b524278ee2196c43539a777dd0e7481096"
 dependencies = [
  "bitflags",
  "memchr",
